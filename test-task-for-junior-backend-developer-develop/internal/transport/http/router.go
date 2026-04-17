@@ -23,6 +23,8 @@ func NewRouter(taskHandler *httphandlers.TaskHandler, docsHandler *swaggerdocs.H
 	api.HandleFunc("/tasks/{id:[0-9]+}", taskHandler.GetByID).Methods(http.MethodGet)
 	api.HandleFunc("/tasks/{id:[0-9]+}", taskHandler.Update).Methods(http.MethodPut)
 	api.HandleFunc("/tasks/{id:[0-9]+}", taskHandler.Delete).Methods(http.MethodDelete)
+	// Deletes all tasks in the same recurrence group as the given task.
+	api.HandleFunc("/tasks/{id:[0-9]+}/group", taskHandler.DeleteGroup).Methods(http.MethodDelete)
 
 	return router
 }

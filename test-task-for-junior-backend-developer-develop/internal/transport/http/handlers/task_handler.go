@@ -21,16 +21,58 @@ func NewTaskHandler(usecase taskusecase.Usecase) *TaskHandler {
 }
 
 func (h *TaskHandler) Create(w http.ResponseWriter, r *http.Request) {
-	var req taskMutationDTO
+	var req taskCreateDTO
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
 
+	// Recurring path
+	if req.Recurrence != nil {
+		if req.ScheduledAt == nil {
+			writeError(w, http.StatusBadRequest, errors.New("scheduled_at is required for recurring tasks"))
+			return
+		}
+
+		s := req.Recurrence.Settings
+		groupID, tasks, err := h.usecase.CreateRecurring(r.Context(), taskusecase.CreateRecurringInput{
+			Title:          req.Title,
+			Description:    req.Description,
+			Status:         req.Status,
+			ScheduledAt:    *req.ScheduledAt,
+			RecurrenceType: req.Recurrence.Type,
+			Settings: taskdomain.RecurrenceSettings{
+				Interval:    s.Interval,
+				DayOfMonth:  s.DayOfMonth,
+				Dates:       s.Dates,
+				EndDate:     s.EndDate,
+				Occurrences: s.Occurrences,
+			},
+		})
+		if err != nil {
+			writeUsecaseError(w, err)
+			return
+		}
+
+		dtos := make([]taskDTO, len(tasks))
+		for i := range tasks {
+			dtos[i] = newTaskDTO(&tasks[i])
+		}
+
+		writeJSON(w, http.StatusCreated, recurringCreateResponseDTO{
+			RecurrenceGroupID: groupID,
+			Count:             len(dtos),
+			Tasks:             dtos,
+		})
+		return
+	}
+
+	// Non-recurring path (backward-compatible)
 	created, err := h.usecase.Create(r.Context(), taskusecase.CreateInput{
 		Title:       req.Title,
 		Description: req.Description,
 		Status:      req.Status,
+		ScheduledAt: req.ScheduledAt,
 	})
 	if err != nil {
 		writeUsecaseError(w, err)
@@ -63,7 +105,7 @@ func (h *TaskHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req taskMutationDTO
+	var req taskUpdateDTO
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
@@ -73,6 +115,7 @@ func (h *TaskHandler) Update(w http.ResponseWriter, r *http.Request) {
 		Title:       req.Title,
 		Description: req.Description,
 		Status:      req.Status,
+		ScheduledAt: req.ScheduledAt,
 	})
 	if err != nil {
 		writeUsecaseError(w, err)
@@ -90,6 +133,22 @@ func (h *TaskHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.usecase.Delete(r.Context(), id); err != nil {
+		writeUsecaseError(w, err)
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// DeleteGroup deletes all tasks in the same recurrence group as the given task.
+func (h *TaskHandler) DeleteGroup(w http.ResponseWriter, r *http.Request) {
+	id, err := getIDFromRequest(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	if err := h.usecase.DeleteGroup(r.Context(), id); err != nil {
 		writeUsecaseError(w, err)
 		return
 	}
@@ -134,11 +193,7 @@ func decodeJSON(r *http.Request, dst any) error {
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 
-	if err := decoder.Decode(dst); err != nil {
-		return err
-	}
-
-	return nil
+	return decoder.Decode(dst)
 }
 
 func writeUsecaseError(w http.ResponseWriter, err error) {
@@ -153,14 +208,11 @@ func writeUsecaseError(w http.ResponseWriter, err error) {
 }
 
 func writeError(w http.ResponseWriter, status int, err error) {
-	writeJSON(w, status, map[string]string{
-		"error": err.Error(),
-	})
+	writeJSON(w, status, map[string]string{"error": err.Error()})
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-
 	_ = json.NewEncoder(w).Encode(payload)
 }
